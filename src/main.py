@@ -11,6 +11,7 @@ from k8s_parser import (
     K8sError, K8sEvent
 )
 from llm import explain_error, check_ollama
+from agent import run_agent, AgentConfig
 
 
 def main():
@@ -47,6 +48,18 @@ Examples:
     events_parser.add_argument("-n", "--namespace", default="default",
                               help="Kubernetes namespace")
 
+    # Agent command -- ReAct-style multi-step diagnostics
+    agent_parser = subparsers.add_parser(
+        "agent", help="Run ReAct diagnostic agent on a pod",
+    )
+    agent_parser.add_argument("pod_name", help="Pod name to diagnose")
+    agent_parser.add_argument("-n", "--namespace", default="default",
+                             help="Kubernetes namespace")
+    agent_parser.add_argument("--max-steps", type=int, default=5,
+                             help="Maximum number of agent steps (default: 5)")
+    agent_parser.add_argument("--verbose", "-v", action="store_true",
+                             help="Show agent reasoning in real time")
+
     # Common args
     parser.add_argument("--ollama-url", default="http://localhost:11434",
                         help="Ollama API URL")
@@ -60,10 +73,10 @@ Examples:
     args = parser.parse_args()
 
     if not args.command:
-        parser.error("Must specify a command: pod, cluster, or events")
+        parser.error("Must specify a command: pod, cluster, events, or agent")
 
-    # Check Ollama
-    if not args.summary and not check_ollama(args.ollama_url):
+    # Check Ollama (skip for agent -- it handles its own LLM calls)
+    if args.command != "agent" and not args.summary and not check_ollama(args.ollama_url):
         if not os.environ.get("OPENAI_API_KEY"):
             print("Error: Neither Ollama nor OPENAI_API_KEY available.",
                   file=sys.stderr)
@@ -77,6 +90,8 @@ Examples:
         _handle_cluster(args)
     elif args.command == "events":
         _handle_events(args)
+    elif args.command == "agent":
+        _handle_agent(args)
 
 
 def _handle_pod(args):
@@ -203,6 +218,28 @@ def _handle_events(args):
         sys.exit(1)
 
     print(explanation)
+
+
+def _handle_agent(args):
+    """Handle ReAct agent diagnostics."""
+    config = AgentConfig(
+        ollama_url=args.ollama_url,
+        model=args.model,
+        max_steps=args.max_steps,
+        verbose=args.verbose,
+    )
+
+    print(f"Running ReAct agent on {args.namespace}/{args.pod_name} "
+          f"(max {config.max_steps} steps)...")
+    print()
+
+    diagnosis = run_agent(
+        pod=args.pod_name,
+        namespace=args.namespace,
+        config=config,
+    )
+
+    print(diagnosis.to_markdown())
 
 
 if __name__ == "__main__":
